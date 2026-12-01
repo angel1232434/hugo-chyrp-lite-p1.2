@@ -2,6 +2,7 @@
 """Migra entradas Markdown de Hugo (P1.1) a SQLite de Chyrp Lite (P1.2)."""
 
 import argparse
+import json
 import sqlite3
 import sys
 from pathlib import Path
@@ -10,7 +11,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from index import parse_meta, split_front_matter
 
 
-def etiquetas_php(tags):
+def etiquetas_json(tags):
     """Serializa una lista de etiquetas al formato PHP serialize() que usa Chyrp Lite."""
     if not tags:
         return "a:0:{}"
@@ -51,7 +52,7 @@ def transformar(entrada, user_id=1):
     attrs = {
         "title": entrada.get("title", slug),
         "body": entrada.get("body", ""),
-        "tags": etiquetas_php(entrada.get("tags", [])),
+        "tags": etiquetas_json(entrada.get("tags", [])),
     }
     return post, attrs
 

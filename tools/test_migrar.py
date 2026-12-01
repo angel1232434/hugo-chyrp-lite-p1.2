@@ -6,16 +6,16 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from migrar import etiquetas_php, fecha_chyrp, transformar, transformar_pagina
+from migrar import etiquetas_json, fecha_chyrp, transformar, transformar_pagina
 
 
 class TestMigrar(unittest.TestCase):
     def test_etiquetas_vacias(self):
-        self.assertEqual(etiquetas_php([]), "a:0:{}")
+        self.assertEqual(etiquetas_json([]), "a:0:{}")
 
     def test_etiquetas_varias(self):
         self.assertEqual(
-            etiquetas_php(["hugo", "sql"]),
+            etiquetas_json(["hugo", "sql"]),
             'a:2:{s:4:"hugo";s:4:"hugo";s:3:"sql";s:3:"sql";}',
         )
 
@@ -58,7 +58,7 @@ class TestMigrar(unittest.TestCase):
 
     def test_etiqueta_numerica(self):
         self.assertEqual(
-            etiquetas_php([2026]),
+            etiquetas_json([2026]),
             'a:1:{s:4:"2026";s:4:"2026";}',
         )
 
