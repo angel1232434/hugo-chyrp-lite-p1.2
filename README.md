@@ -145,3 +145,11 @@ git log --format='%h %ad %s' --date=iso | head -20
 ```
 
 "Recuerda ... KISS!" :-)
+
+## P1.3 — Migración de SQLite a MariaDB
+
+En la rama `mariadb` se han añadido las herramientas para migrar los datos del blog Chyrp Lite desde SQLite (`blog.sqlite`) a un servidor MariaDB (`chyrp`):
+
+- `tools/sqlite2maria.py`: filtro Unix en Python (solo biblioteca estándar) que lee un fichero SQLite en modo solo lectura y genera un volcado SQL transaccional e idempotente (`SET NAMES utf8mb4`, `START TRANSACTION`, `DELETE` + `INSERT` por lotes, `COMMIT`) omitiendo `sessions`.
+- `tools/test_sqlite2maria.py`: pruebas unitarias de las funciones puras (`literal`, `ident`, `insert_lote`, `lotes`, `sentencias_tabla`, `volcado`).
+- `Makefile`: nuevo objetivo `make maria ORIGEN=/ruta/copia.sqlite` (genera `build/chyrp.sql`) y `make test` con `unittest discover -s tools -v`.
