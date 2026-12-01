@@ -137,3 +137,56 @@ def main():
 
 if __name__ == "__main__":
     main()
+
+
+def transformar_pagina(pagina, user_id=1):
+    """Función pura (Ejercicio 2): convierte una página Markdown en fila para la tabla pages."""
+    slug = pagina["slug"]
+    public = 0 if pagina.get("draft", False) else 1
+    return (
+        pagina.get("title", slug),
+        pagina.get("body", ""),
+        public,
+        1,
+        0,
+        slug,
+        slug,
+        user_id,
+        0,
+        fecha_chyrp(pagina.get("date", "")),
+        "1000-01-01 00:00:00",
+    )
+
+
+def cargar_paginas(db_path, paginas_dir, simulacro=False, user_id=1):
+    """Migra páginas sueltas (como content/about.md) a la tabla pages."""
+    paginas = [
+        {
+            "slug": p.stem,
+            "title": parse_meta(split_front_matter(p.read_text(encoding="utf-8"))[0]).get("title", p.stem),
+            "date": parse_meta(split_front_matter(p.read_text(encoding="utf-8"))[0]).get("date", ""),
+            "draft": parse_meta(split_front_matter(p.read_text(encoding="utf-8"))[0]).get("draft", False),
+            "body": split_front_matter(p.read_text(encoding="utf-8"))[1].strip(),
+        }
+        for p in sorted(Path(paginas_dir).glob("*.md"))
+    ]
+    con = sqlite3.connect(db_path)
+    try:
+        existentes = {r[0] for r in con.execute("SELECT clean FROM pages")}
+        with con:
+            for pag in paginas:
+                fila = transformar_pagina(pag, user_id=user_id)
+                if fila[5] in existentes:
+                    print(f"omitida pagina {fila[5]}")
+                    continue
+                if simulacro:
+                    print(f"simulada pagina {fila[5]}")
+                    continue
+                con.execute(
+                    "INSERT INTO pages (title, body, public, show_in_list, list_order, clean, url, user_id, parent_id, created_at, updated_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    fila,
+                )
+                print(f"creada pagina {fila[5]}")
+    finally:
+        con.close()

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from migrar import etiquetas_php, fecha_chyrp, transformar
+from migrar import etiquetas_php, fecha_chyrp, transformar, transformar_pagina
 
 
 class TestMigrar(unittest.TestCase):
@@ -54,6 +54,19 @@ class TestMigrar(unittest.TestCase):
         self.assertEqual(post[4], "draft")
         self.assertEqual(attrs["tags"], "a:0:{}")
 
+
+
+    def test_etiqueta_numerica(self):
+        self.assertEqual(
+            etiquetas_php([2026]),
+            'a:1:{s:4:"2026";s:4:"2026";}',
+        )
+
+    def test_transformar_pagina(self):
+        fila = transformar_pagina({"slug": "about", "title": "Acerca de", "date": "2026-10-27", "body": "Bio"})
+        self.assertEqual(fila[0], "Acerca de")
+        self.assertEqual(fila[5], "about")
+        self.assertEqual(fila[2], 1)
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
