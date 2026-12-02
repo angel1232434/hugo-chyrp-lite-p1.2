@@ -5,7 +5,14 @@ Ejecuta:  make test   (o: python3 -m unittest discover -s tools -v)
 """
 import unittest
 
-from migrar import SQL_DATETIME_ZERO, etiquetas_json, fecha_chyrp, slugify, transformar
+from migrar import (
+    SQL_DATETIME_ZERO,
+    etiquetas_json,
+    fecha_chyrp,
+    slugify,
+    transformar,
+    transformar_pagina,
+)
 
 ENTRADA = {
     "slug": "hola-hugo",
@@ -67,6 +74,32 @@ class TestTransformar(unittest.TestCase):
         # Misma entrada, mismo resultado, y la entrada original no cambia.
         self.assertEqual(self.fila, transformar(ENTRADA, 1, "2026-11-16 12:00:00"))
         self.assertEqual(ENTRADA["tags"], ["hugo", "Árbol B"])
+
+
+class TestTransformarPagina(unittest.TestCase):
+    def setUp(self):
+        self.pagina = {
+            "slug": "about",
+            "titulo": "Acerca de",
+            "fecha": "2026-10-27",
+            "cuerpo": "Página de presentación con **Markdown**.",
+            "tags": [],
+            "draft": False,
+        }
+        self.fila = transformar_pagina(self.pagina, user_id=1, ahora="2026-11-16 12:00:00")
+
+    def test_fila_de_pages(self):
+        self.assertEqual(self.fila["title"], "Acerca de")
+        self.assertEqual(self.fila["clean"], "about")
+        self.assertEqual(self.fila["url"], "about")
+        self.assertEqual(self.fila["public"], 1)
+        self.assertEqual(self.fila["show_in_list"], 1)
+        self.assertEqual(self.fila["created_at"], "2026-10-27 00:00:00")
+        self.assertEqual(self.fila["updated_at"], SQL_DATETIME_ZERO)
+
+    def test_pagina_borrador(self):
+        borrador = transformar_pagina({**self.pagina, "draft": True}, 1, "ahora")
+        self.assertEqual(borrador["public"], 0)
 
 
 if __name__ == "__main__":

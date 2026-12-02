@@ -100,10 +100,34 @@ def transformar(entrada, user_id, ahora):
         },
     }
 
+def transformar_pagina(pagina, user_id, ahora):
+    """Página del prototipo (ej. content/about.md) → fila para `pages`. Pura."""
+    slug = slugify(pagina["slug"])
+    return {
+        "title": pagina["titulo"],
+        "body": pagina["cuerpo"],
+        "public": 0 if pagina["draft"] else 1,
+        "show_in_list": 1,
+        "list_order": 0,
+        "clean": slug,
+        "url": slug,
+        "user_id": user_id,
+        "parent_id": 0,
+        "created_at": fecha_chyrp(pagina["fecha"], ahora),
+        "updated_at": SQL_DATETIME_ZERO,
+    }
+
+
 # --- efectos: disco y SQL ----------------------------------------------------
 
 def extraer(origen):
     ficheros = (p for p in sorted(Path(origen).rglob("*.md")) if p.name != "_index.md")
+    return [leer_entrada(p) for p in ficheros]
+
+
+def extraer_paginas(origen):
+    """Lee los .md de primer nivel en `origen` (ej. content/about.md), sin _index.md."""
+    ficheros = (p for p in sorted(Path(origen).glob("*.md")) if p.name != "_index.md")
     return [leer_entrada(p) for p in ficheros]
 
 
@@ -161,9 +185,41 @@ def cargar(destino, filas, simulacro=False):
         con.close()
 
 
+def existe_pagina(con, url):
+    return con.execute("SELECT 1 FROM pages WHERE url = ?", (url,)).fetchone() is not None
+
+
+def insertar_pagina(con, fila):
+    columnas = list(fila)
+    cur = con.execute(
+        f"INSERT INTO pages({', '.join(columnas)}) VALUES ({', '.join('?' * len(columnas))})",
+        [fila[c] for c in columnas])
+    return cur.lastrowid
+
+
+def cargar_paginas(destino, filas, simulacro=False):
+    """Inserta las páginas que falten en `pages`. Transaccional e idempotente."""
+    con = sqlite3.connect(destino)
+    try:
+        with con:
+            resultado = []
+            for fila in filas:
+                url = fila["url"]
+                if existe_pagina(con, url):
+                    resultado.append(("omitida", url))
+                    continue
+                if not simulacro:
+                    insertar_pagina(con, fila)
+                resultado.append(("simulada" if simulacro else "creada", url))
+            return resultado
+    finally:
+        con.close()
+
+
 def main():
     ap = argparse.ArgumentParser(description="Markdown (P1.1) → SQLite de Chyrp Lite")
-    ap.add_argument("--origen", default="content/posts", help="carpeta con los .md")
+    ap.add_argument("--origen", default="content/posts", help="carpeta con los .md de entradas")
+    ap.add_argument("--paginas", help="carpeta con páginas sueltas .md (ej. content)")
     ap.add_argument("--destino", required=True, help="fichero .sqlite de Chyrp Lite (¡una COPIA!)")
     ap.add_argument("--autor", help="login del autor en Chyrp Lite (por defecto, el primer usuario)")
     ap.add_argument("--simulacro", action="store_true", help="muestra qué haría, sin escribir")
@@ -185,6 +241,16 @@ def main():
     nuevas = sum(1 for estado, _ in resultado if estado != "omitida")
     print(f"migrar: {len(entradas)} entradas leídas, {nuevas} nuevas, "
           f"{len(entradas) - nuevas} ya estaban")
+
+    if args.paginas:
+        paginas = extraer_paginas(args.paginas)
+        filas_pag = [transformar_pagina(p, user_id, ahora) for p in paginas]
+        res_pag = cargar_paginas(args.destino, filas_pag, args.simulacro)
+        for estado, url in res_pag:
+            print(f"{estado:9} pagina/{url}")
+        nuevas_pag = sum(1 for estado, _ in res_pag if estado != "omitida")
+        print(f"migrar páginas: {len(paginas)} leídas, {nuevas_pag} nuevas, "
+              f"{len(paginas) - nuevas_pag} ya estaban")
 
 
 if __name__ == "__main__":
