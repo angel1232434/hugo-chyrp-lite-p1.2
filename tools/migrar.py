@@ -21,6 +21,7 @@ Uso:
   python3 tools/migrar.py --destino ~/chyrp-datos/copia.sqlite
 """
 import argparse
+import hashlib
 import json
 import re
 import sqlite3
@@ -51,15 +52,35 @@ def fecha_chyrp(valor, por_defecto):
     return f"{dia} {hora_min or '00:00'}:{seg or '00'}"
 
 
+def _es_numerica(texto):
+    """Equivalente a is_numeric() de PHP para etiquetas como '2026'."""
+    try:
+        float(texto.strip())
+        return True
+    except ValueError:
+        return False
+
+
 def etiquetas_json(nombres):
     """['sql', 'Árbol B'] → '{"sql":"sql","\\u00c1rbol B":"arbol-b"}'.
 
     Es el formato exacto con el que el módulo Tags guarda las etiquetas en
     post_attributes: un objeto JSON {nombre: slug}. Sin etiquetas guarda '[]'.
+    Para etiquetas puramente numéricas (ej. '2026'), Chyrp Lite antepone el
+    selector Unicode U+FE0E a la clave (para evitar que PHP la convierta en
+    índice entero) y usa md5(clave) como slug.
     """
     if not nombres:
         return "[]"
-    asociacion = {nombre: slugify(nombre) for nombre in nombres}
+    asociacion = {}
+    for nombre in nombres:
+        clave = str(nombre)
+        if _es_numerica(clave):
+            clave = "\ufe0e" + clave
+        slug = slugify(clave)
+        if not re.search(r"[^\-0-9]", slug):
+            slug = hashlib.md5(clave.encode("utf-8")).hexdigest()
+        asociacion[clave] = slug
     # PHP escribe "/" como "\/" y Python no: igualamos los bytes.
     return json.dumps(asociacion, separators=(",", ":")).replace("/", "\\/")
 

@@ -51,6 +51,12 @@ class TestEtiquetas(unittest.TestCase):
     def test_sin_etiquetas(self):
         self.assertEqual(etiquetas_json([]), "[]")
 
+    def test_etiqueta_numerica_2026(self):
+        # Chyrp Lite antepone U+FE0E a etiquetas numéricas y usa md5(clave) como slug.
+        esperado = '{"\\ufe0e2026":"a3a10ebe2ba87b81b32702fce0637e74"}'
+        self.assertEqual(etiquetas_json(["2026"]), esperado)
+        self.assertEqual(etiquetas_json([2026]), esperado)
+
 
 class TestTransformar(unittest.TestCase):
     def setUp(self):
