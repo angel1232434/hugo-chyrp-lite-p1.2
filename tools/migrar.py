@@ -1,193 +1,191 @@
 #!/usr/bin/env python3
-"""Migra entradas Markdown de Hugo (P1.1) a SQLite de Chyrp Lite (P1.2)."""
+"""tools/migrar.py — content/posts/*.md → base de datos SQLite de Chyrp Lite.
 
+Filosofía Unix, como tools/index.py: hace UNA cosa. Lee los Markdown de tu
+blog (P1.1), los convierte a las filas que espera Chyrp Lite y las inserta.
+
+  extraer     (disco)  → lista de dicts con lo que dice cada .md
+  transformar (PURA)   → dict con la fila de `posts` y sus atributos
+  cargar      (SQL)    → INSERT dentro de UNA transacción, sin duplicar
+
+Chyrp Lite guarda cada entrada en dos tablas:
+  posts(id, feather, clean, url, pinned, status, user_id, created_at, updated_at)
+  post_attributes(post_id, name, value)   ← título, cuerpo y etiquetas (EAV)
+
+Solo biblioteca estándar. Reutiliza split_front_matter y parse_meta de index.py.
+Límites (a propósito, KISS): solo entradas de blog (no `pages`), etiquetas
+con letras y números, y el cuerpo se copia tal cual (Chyrp Lite entiende Markdown).
+
+Uso:
+  python3 tools/migrar.py --destino ~/chyrp-datos/copia.sqlite --simulacro
+  python3 tools/migrar.py --destino ~/chyrp-datos/copia.sqlite
+"""
 import argparse
 import json
+import re
 import sqlite3
 import sys
+import unicodedata
+from datetime import datetime
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
 from index import parse_meta, split_front_matter
 
+# Valor que usa Chyrp Lite para "esta entrada nunca se ha editado".
+SQL_DATETIME_ZERO = "1000-01-01 00:00:00"
 
-def etiquetas_json(tags):
-    """Serializa una lista de etiquetas al formato PHP serialize() que usa Chyrp Lite."""
-    if not tags:
-        return "a:0:{}"
-    partes = []
-    for t in tags:
-        s = str(t)
-        b = len(s.encode("utf-8"))
-        partes.append(f's:{b}:"{s}";s:{b}:"{s}";')
-    return f"a:{len(tags)}:{{{''.join(partes)}}}"
+# --- funciones puras ---------------------------------------------------------
+
+def slugify(texto):
+    """'Árbol B' → 'arbol-b' (algo parecido al campo `clean` de Chyrp Lite)."""
+    sin_tildes = unicodedata.normalize("NFKD", texto).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "-", sin_tildes.lower()).strip("-")
 
 
-def fecha_chyrp(fecha_str):
-    """Convierte YYYY-MM-DD a YYYY-MM-DD HH:MM:SS."""
-    s = str(fecha_str or "").strip()
-    if len(s) == 10:
-        return f"{s} 00:00:00"
-    return s or "1970-01-01 00:00:00"
+def fecha_chyrp(valor, por_defecto):
+    """'2026-10-27' o '2026-10-27T09:30' → '2026-10-27 09:30:00'."""
+    m = re.match(r"(\d{4}-\d{2}-\d{2})(?:[T ](\d{2}:\d{2})(?::(\d{2}))?)?", str(valor))
+    if not m:
+        return por_defecto
+    dia, hora_min, seg = m.groups()
+    return f"{dia} {hora_min or '00:00'}:{seg or '00'}"
 
 
-def transformar(entrada, user_id=1):
-    """Función pura: convierte un diccionario de entrada Hugo en filas para Chyrp Lite."""
-    slug = entrada["slug"]
-    draft = bool(entrada.get("draft", False))
-    status = "draft" if draft else "public"
-    created_at = fecha_chyrp(entrada.get("date", ""))
-    updated_at = "1000-01-01 00:00:00"
+def etiquetas_json(nombres):
+    """['sql', 'Árbol B'] → '{"sql":"sql","\\u00c1rbol B":"arbol-b"}'.
 
-    post = (
-        "text",
-        slug,
-        slug,
-        0,
-        status,
-        user_id,
-        created_at,
-        updated_at,
-    )
-    attrs = {
-        "title": entrada.get("title", slug),
-        "body": entrada.get("body", ""),
-        "tags": etiquetas_json(entrada.get("tags", [])),
+    Es el formato exacto con el que el módulo Tags guarda las etiquetas en
+    post_attributes: un objeto JSON {nombre: slug}. Sin etiquetas guarda '[]'.
+    """
+    if not nombres:
+        return "[]"
+    asociacion = {nombre: slugify(nombre) for nombre in nombres}
+    # PHP escribe "/" como "\/" y Python no: igualamos los bytes.
+    return json.dumps(asociacion, separators=(",", ":")).replace("/", "\\/")
+
+
+def leer_entrada(path):
+    """Un .md → dict con lo que nos interesa. Pura salvo por leer el fichero."""
+    front, cuerpo = split_front_matter(path.read_text(encoding="utf-8"))
+    meta = parse_meta(front)
+    tags = meta.get("tags", [])
+    return {
+        "slug": path.stem,
+        "titulo": meta.get("title", path.stem),
+        "fecha": str(meta.get("date", "")),
+        "cuerpo": cuerpo.strip(),
+        "tags": tags if isinstance(tags, list) else [tags],
+        "draft": meta.get("draft", False) is True,
     }
-    return post, attrs
 
 
-def extraer(posts_dir):
-    """Lee los ficheros .md de posts_dir y devuelve una lista de diccionarios."""
-    entradas = []
-    for path in sorted(Path(posts_dir).glob("*.md")):
-        text = path.read_text(encoding="utf-8")
-        raw_meta, body = split_front_matter(text)
-        meta = parse_meta(raw_meta)
-        entradas.append({
-            "slug": path.stem,
-            "title": meta.get("title", path.stem),
-            "date": meta.get("date", ""),
-            "tags": meta.get("tags", []),
-            "draft": meta.get("draft", False),
-            "body": body.strip(),
-        })
-    return entradas
+def transformar(entrada, user_id, ahora):
+    """Entrada del prototipo → filas para Chyrp Lite. Sin disco ni SQL."""
+    slug = slugify(entrada["slug"])
+    return {
+        "post": {
+            "feather": "text",
+            "clean": slug,
+            "url": slug,
+            "pinned": 0,
+            "status": "draft" if entrada["draft"] else "public",
+            "user_id": user_id,
+            "created_at": fecha_chyrp(entrada["fecha"], ahora),
+            "updated_at": SQL_DATETIME_ZERO,
+        },
+        "attrs": {
+            "title": entrada["titulo"],
+            "body": entrada["cuerpo"],
+            "tags": etiquetas_json(entrada["tags"]),
+        },
+    }
+
+# --- efectos: disco y SQL ----------------------------------------------------
+
+def extraer(origen):
+    ficheros = (p for p in sorted(Path(origen).rglob("*.md")) if p.name != "_index.md")
+    return [leer_entrada(p) for p in ficheros]
 
 
-def cargar(db_path, entradas, simulacro=False, user_id=1):
-    """Inserta las entradas que falten en Chyrp Lite de forma transaccional e idempotente."""
-    db = Path(db_path)
-    if not db.exists():
-        raise FileNotFoundError(f"migrar.py: no existe {db_path}")
+def comprobar_destino(destino):
+    """Falla con un mensaje claro si no es una base de datos de Chyrp Lite."""
+    if not Path(destino).is_file():
+        sys.exit(f"migrar.py: no existe {destino} (instala Chyrp Lite antes)")
+    con = sqlite3.connect(destino)
+    tablas = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    con.close()
+    if not {"posts", "post_attributes", "users"} <= tablas:
+        sys.exit(f"migrar.py: {destino} no parece una base de datos de Chyrp Lite")
 
-    con = sqlite3.connect(db_path)
+
+def buscar_autor(con, login):
+    sql, params = (("SELECT id FROM users WHERE login = ?", (login,)) if login
+                   else ("SELECT MIN(id) FROM users", ()))
+    fila = con.execute(sql, params).fetchone()
+    if fila is None or fila[0] is None:
+        sys.exit("migrar.py: no encuentro ese autor en la tabla users")
+    return fila[0]
+
+
+def existe(con, url):
+    return con.execute("SELECT 1 FROM posts WHERE url = ?", (url,)).fetchone() is not None
+
+
+def insertar(con, fila):
+    columnas = list(fila["post"])
+    cur = con.execute(
+        f"INSERT INTO posts({', '.join(columnas)}) VALUES ({', '.join('?' * len(columnas))})",
+        [fila["post"][c] for c in columnas])
+    con.executemany(
+        "INSERT INTO post_attributes(post_id, name, value) VALUES (?, ?, ?)",
+        [(cur.lastrowid, nombre, valor) for nombre, valor in fila["attrs"].items()])
+    return cur.lastrowid
+
+
+def cargar(destino, filas, simulacro=False):
+    """Inserta lo que falte. Devuelve [(estado, url)]. Una sola transacción."""
+    con = sqlite3.connect(destino)
     try:
-        tablas = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-        if "posts" not in tablas or "post_attributes" not in tablas:
-            raise ValueError(f"migrar.py: {db_path} no parece una base de datos de Chyrp Lite")
-
-        existentes = {r[0] for r in con.execute("SELECT clean FROM posts")}
-        nuevas = 0
-        omitidas = 0
-
-        with con:
-            cur = con.cursor()
-            for entrada in entradas:
-                post, attrs = transformar(entrada, user_id=user_id)
-                slug = post[1]
-                if slug in existentes:
-                    print(f"omitida {slug}")
-                    omitidas += 1
+        with con:  # commit si todo va bien, rollback si algo falla
+            resultado = []
+            for fila in filas:
+                url = fila["post"]["url"]
+                if existe(con, url):
+                    resultado.append(("omitida", url))
                     continue
-                if simulacro:
-                    print(f"simulada {slug}")
-                    nuevas += 1
-                    continue
-                cur.execute(
-                    "INSERT INTO posts (feather, clean, url, pinned, status, user_id, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                    post,
-                )
-                post_id = cur.lastrowid
-                for k, v in attrs.items():
-                    cur.execute(
-                        "INSERT INTO post_attributes (post_id, name, value) VALUES (?, ?, ?)",
-                        (post_id, k, v),
-                    )
-                print(f"creada {slug}")
-                nuevas += 1
-                existentes.add(slug)
-
-        print(f"migrar: {len(entradas)} entradas leídas, {nuevas} nuevas, {omitidas} ya estaban")
+                if not simulacro:
+                    insertar(con, fila)
+                resultado.append(("simulada" if simulacro else "creada", url))
+            return resultado
     finally:
         con.close()
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Migra entradas Hugo a Chyrp Lite SQLite")
-    parser.add_argument("--origen", default="content/posts", help="Carpeta de entradas Markdown")
-    parser.add_argument("--destino", required=True, help="Ruta al fichero .sqlite de Chyrp Lite")
-    parser.add_argument("--simulacro", action="store_true", help="No escribe en la BD")
-    parser.add_argument("--autor", type=int, default=1, help="user_id de Chyrp Lite")
-    args = parser.parse_args()
+    ap = argparse.ArgumentParser(description="Markdown (P1.1) → SQLite de Chyrp Lite")
+    ap.add_argument("--origen", default="content/posts", help="carpeta con los .md")
+    ap.add_argument("--destino", required=True, help="fichero .sqlite de Chyrp Lite (¡una COPIA!)")
+    ap.add_argument("--autor", help="login del autor en Chyrp Lite (por defecto, el primer usuario)")
+    ap.add_argument("--simulacro", action="store_true", help="muestra qué haría, sin escribir")
+    args = ap.parse_args()
 
+    comprobar_destino(args.destino)
     entradas = extraer(args.origen)
-    cargar(args.destino, entradas, simulacro=args.simulacro, user_id=args.autor)
+    ahora = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    con = sqlite3.connect(args.destino)
+    user_id = buscar_autor(con, args.autor)
+    con.close()
+
+    filas = [transformar(e, user_id, ahora) for e in entradas]
+    resultado = cargar(args.destino, filas, args.simulacro)
+
+    for estado, url in resultado:
+        print(f"{estado:9} {url}")
+    nuevas = sum(1 for estado, _ in resultado if estado != "omitida")
+    print(f"migrar: {len(entradas)} entradas leídas, {nuevas} nuevas, "
+          f"{len(entradas) - nuevas} ya estaban")
 
 
 if __name__ == "__main__":
     main()
-
-
-def transformar_pagina(pagina, user_id=1):
-    """Función pura (Ejercicio 2): convierte una página Markdown en fila para la tabla pages."""
-    slug = pagina["slug"]
-    public = 0 if pagina.get("draft", False) else 1
-    return (
-        pagina.get("title", slug),
-        pagina.get("body", ""),
-        public,
-        1,
-        0,
-        slug,
-        slug,
-        user_id,
-        0,
-        fecha_chyrp(pagina.get("date", "")),
-        "1000-01-01 00:00:00",
-    )
-
-
-def cargar_paginas(db_path, paginas_dir, simulacro=False, user_id=1):
-    """Migra páginas sueltas (como content/about.md) a la tabla pages."""
-    paginas = [
-        {
-            "slug": p.stem,
-            "title": parse_meta(split_front_matter(p.read_text(encoding="utf-8"))[0]).get("title", p.stem),
-            "date": parse_meta(split_front_matter(p.read_text(encoding="utf-8"))[0]).get("date", ""),
-            "draft": parse_meta(split_front_matter(p.read_text(encoding="utf-8"))[0]).get("draft", False),
-            "body": split_front_matter(p.read_text(encoding="utf-8"))[1].strip(),
-        }
-        for p in sorted(Path(paginas_dir).glob("*.md"))
-    ]
-    con = sqlite3.connect(db_path)
-    try:
-        existentes = {r[0] for r in con.execute("SELECT clean FROM pages")}
-        with con:
-            for pag in paginas:
-                fila = transformar_pagina(pag, user_id=user_id)
-                if fila[5] in existentes:
-                    print(f"omitida pagina {fila[5]}")
-                    continue
-                if simulacro:
-                    print(f"simulada pagina {fila[5]}")
-                    continue
-                con.execute(
-                    "INSERT INTO pages (title, body, public, show_in_list, list_order, clean, url, user_id, parent_id, created_at, updated_at) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    fila,
-                )
-                print(f"creada pagina {fila[5]}")
-    finally:
-        con.close()

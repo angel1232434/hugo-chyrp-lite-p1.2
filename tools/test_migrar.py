@@ -1,72 +1,73 @@
-#!/usr/bin/env python3
-"""Pruebas unitarias para las funciones puras de tools/migrar.py."""
+"""tools/test_migrar.py — pruebas de las funciones PURAS de migrar.py.
 
-import sys
+Como `transformar` no toca disco ni SQL, se prueba sola, sin base de datos.
+Ejecuta:  make test   (o: python3 -m unittest discover -s tools -v)
+"""
 import unittest
-from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from migrar import etiquetas_json, fecha_chyrp, transformar, transformar_pagina
+from migrar import SQL_DATETIME_ZERO, etiquetas_json, fecha_chyrp, slugify, transformar
 
-
-class TestMigrar(unittest.TestCase):
-    def test_etiquetas_vacias(self):
-        self.assertEqual(etiquetas_json([]), "a:0:{}")
-
-    def test_etiquetas_varias(self):
-        self.assertEqual(
-            etiquetas_json(["hugo", "sql"]),
-            'a:2:{s:4:"hugo";s:4:"hugo";s:3:"sql";s:3:"sql";}',
-        )
-
-    def test_fecha_chyrp(self):
-        self.assertEqual(fecha_chyrp("2026-10-27"), "2026-10-27 00:00:00")
-
-    def test_transformar_publica(self):
-        entrada = {
-            "slug": "hola-hugo",
-            "title": "Hola, Hugo",
-            "date": "2026-10-27",
-            "tags": ["hugo", "static"],
-            "draft": False,
-            "body": "Contenido **Markdown**",
-        }
-        post, attrs = transformar(entrada, user_id=1)
-        self.assertEqual(post[0], "text")
-        self.assertEqual(post[1], "hola-hugo")
-        self.assertEqual(post[4], "public")
-        self.assertEqual(post[6], "2026-10-27 00:00:00")
-        self.assertEqual(post[7], "1000-01-01 00:00:00")
-        self.assertEqual(attrs["title"], "Hola, Hugo")
-        self.assertEqual(attrs["body"], "Contenido **Markdown**")
-        self.assertIn('"static"', attrs["tags"])
-
-    def test_transformar_borrador(self):
-        entrada = {
-            "slug": "borrador",
-            "title": "Borrador",
-            "date": "2026-10-28",
-            "tags": [],
-            "draft": True,
-            "body": "Texto",
-        }
-        post, attrs = transformar(entrada)
-        self.assertEqual(post[4], "draft")
-        self.assertEqual(attrs["tags"], "a:0:{}")
+ENTRADA = {
+    "slug": "hola-hugo",
+    "titulo": "Hola, Hugo",
+    "fecha": "2026-10-27",
+    "cuerpo": "Texto con **Markdown**.",
+    "tags": ["hugo", "Árbol B"],
+    "draft": False,
+}
 
 
+class TestSlugify(unittest.TestCase):
+    def test_tildes_y_espacios(self):
+        self.assertEqual(slugify("Árbol B"), "arbol-b")
 
-    def test_etiqueta_numerica(self):
-        self.assertEqual(
-            etiquetas_json([2026]),
-            'a:1:{s:4:"2026";s:4:"2026";}',
-        )
+    def test_signos(self):
+        self.assertEqual(slugify("¡Hola, Mundo!"), "hola-mundo")
 
-    def test_transformar_pagina(self):
-        fila = transformar_pagina({"slug": "about", "title": "Acerca de", "date": "2026-10-27", "body": "Bio"})
-        self.assertEqual(fila[0], "Acerca de")
-        self.assertEqual(fila[5], "about")
-        self.assertEqual(fila[2], 1)
+
+class TestFecha(unittest.TestCase):
+    def test_solo_dia(self):
+        self.assertEqual(fecha_chyrp("2026-10-27", "X"), "2026-10-27 00:00:00")
+
+    def test_con_hora(self):
+        self.assertEqual(fecha_chyrp("2026-10-27T09:30", "X"), "2026-10-27 09:30:00")
+
+    def test_sin_fecha_usa_el_valor_por_defecto(self):
+        self.assertEqual(fecha_chyrp("", "2026-11-16 12:00:00"), "2026-11-16 12:00:00")
+
+
+class TestEtiquetas(unittest.TestCase):
+    def test_formato_del_modulo_tags(self):
+        self.assertEqual(etiquetas_json(["sql", "Árbol B"]),
+                         '{"sql":"sql","\\u00c1rbol B":"arbol-b"}')
+
+    def test_sin_etiquetas(self):
+        self.assertEqual(etiquetas_json([]), "[]")
+
+
+class TestTransformar(unittest.TestCase):
+    def setUp(self):
+        self.fila = transformar(ENTRADA, user_id=1, ahora="2026-11-16 12:00:00")
+
+    def test_fila_de_posts(self):
+        self.assertEqual(self.fila["post"]["clean"], "hola-hugo")
+        self.assertEqual(self.fila["post"]["status"], "public")
+        self.assertEqual(self.fila["post"]["created_at"], "2026-10-27 00:00:00")
+        self.assertEqual(self.fila["post"]["updated_at"], SQL_DATETIME_ZERO)
+
+    def test_atributos(self):
+        self.assertEqual(set(self.fila["attrs"]), {"title", "body", "tags"})
+        self.assertEqual(self.fila["attrs"]["body"], "Texto con **Markdown**.")
+
+    def test_borrador(self):
+        borrador = transformar({**ENTRADA, "draft": True}, 1, "ahora")
+        self.assertEqual(borrador["post"]["status"], "draft")
+
+    def test_es_pura(self):
+        # Misma entrada, mismo resultado, y la entrada original no cambia.
+        self.assertEqual(self.fila, transformar(ENTRADA, 1, "2026-11-16 12:00:00"))
+        self.assertEqual(ENTRADA["tags"], ["hugo", "Árbol B"])
+
 
 if __name__ == "__main__":
-    unittest.main(verbosity=2)
+    unittest.main()

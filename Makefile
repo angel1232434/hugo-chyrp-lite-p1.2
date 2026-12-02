@@ -20,7 +20,7 @@ clean:   ## Borra todo lo generado (public/, resources/, build/, JSON)
 	rm -rf public resources build static/search.json data/tags.json .hugo_build.lock
 
 test:   ## Ejecuta las pruebas unitarias de migracion
-	python3 tools/test_migrar.py
+	python3 -m unittest discover -s tools -v
 
 migrar:   ## Migra entradas Markdown a SQLite de Chyrp Lite
 	@test -n "$(DESTINO)" || (echo "Uso: make migrar DESTINO=/ruta/blog.sqlite [SIMULACRO=1]"; exit 1)
