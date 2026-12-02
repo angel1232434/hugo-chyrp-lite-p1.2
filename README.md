@@ -145,3 +145,24 @@ git log --format='%h %ad %s' --date=iso | head -20
 ```
 
 "Recuerda ... KISS!" :-)
+
+---
+
+## Migración a Chyrp Lite con SQLite (SGBD P1.2)
+
+En la rama `chyrp-lite` se ha añadido el flujo ETL para migrar el blog de Hugo (P1.1) a **Chyrp Lite 2026.03.01** con SQLite:
+
+- `tools/migrar.py`: script ETL en tres fases (`extraer`, `transformar` pura, `cargar` transaccional e idempotente).
+  - **Ejercicio 2 (Migrar páginas)**: añade `extraer_paginas`, `transformar_pagina` (pura) y `cargar_paginas` (`--paginas content`) para migrar `content/about.md` a la tabla `pages`.
+  - **Ejercicio 5 (Etiqueta numérica `2026`)**: corrige `etiquetas_json` para replicar el comportamiento exacto de `modules/tags/tags.php` en Chyrp Lite (prefijo Unicode `U+FE0E` y slug `md5(clave)` para etiquetas numéricas).
+- `tools/test_migrar.py`: 14 pruebas unitarias sobre las funciones puras (`make test`).
+- `Makefile`: objetivos `test` (`python3 -m unittest discover -s tools -v`) y `migrar` (`DESTINO=... [SIMULACRO=1]`).
+
+### Comandos rápidos
+
+```bash
+make test
+make migrar DESTINO=$HOME/chyrp-datos/copia.sqlite SIMULACRO=1
+make migrar DESTINO=$HOME/chyrp-datos/copia.sqlite
+python3 tools/migrar.py --destino $HOME/chyrp-datos/copia.sqlite --paginas content
+```
